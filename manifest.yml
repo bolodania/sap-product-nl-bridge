@@ -1,0 +1,53 @@
+---
+# ============================================================
+# SAP Product Master NL Bridge - Cloud Foundry Manifest
+# ============================================================
+# Deploy:
+#   cf login -a https://api.cf.<region>.hana.ondemand.com
+#   cf push
+
+applications:
+  - name: sap-product-nl-bridge
+    memory: 512M
+    disk_quota: 1G
+    instances: 1
+    random-route: true
+    buildpacks:
+      - python_buildpack
+    command: python app.py
+
+    health-check-type: http
+    health-check-http-endpoint: /health
+
+    services:
+      - Hackathon-destination      # BTP Destination service (for S/4HANA destination)
+      - Hackathon-connectivity     # CF Connectivity service (for on-premise proxy)
+      - Hackathon-xsuaa            # XSUAA service (for JWT validation of incoming Joule requests)
+      # AI Core service binding — ONLY needed if AI Core is in the SAME BTP subaccount.
+      # If AI Core is in a different subaccount, remove this line and use cf set-env instead:
+      #   cf set-env sap-product-nl-bridge AICORE_BASE_URL     "https://..."
+      #   cf set-env sap-product-nl-bridge AICORE_AUTH_URL     "https://...authentication.../oauth/token"
+      #   cf set-env sap-product-nl-bridge AICORE_CLIENT_ID    "sb-..."
+      #   cf set-env sap-product-nl-bridge AICORE_CLIENT_SECRET "..."
+      #   cf set-env sap-product-nl-bridge AICORE_RESOURCE_GROUP "default"
+      #   cf restage sap-product-nl-bridge
+      # - default_aicore
+
+    env:
+      # Name of the BTP destination pointing to S/4HANA
+      # Authentication: PrincipalPropagation, ProxyType: OnPremise
+      DESTINATION_NAME: S4HANA_PRODUCT_SRV
+
+      # SAP AI Core — model configuration
+      # Credentials are resolved in this order:
+      #   1. Flat env vars AICORE_BASE_URL / AICORE_AUTH_URL / AICORE_CLIENT_ID / AICORE_CLIENT_SECRET
+      #   2. VCAP_SERVICES binding (AI_CORE_INSTANCE_NAME below)
+      #   3. env_config.json (local dev only)
+      AI_CORE_INSTANCE_NAME: default_aicore      # used only if service is bound above
+      AI_CORE_RESOURCE_GROUP: default
+      CHAT_MODEL_NAME: anthropic--claude-4.5-sonnet
+      MAX_TOKENS: "1024"
+      TEMPERATURE: "0.1"
+
+      # XSUAA service instance name (must match the service bound above)
+      XSUAA_SERVICE_NAME: Hackathon-xsuaa

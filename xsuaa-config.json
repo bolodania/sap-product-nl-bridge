@@ -1,0 +1,24 @@
+{
+  "xsappname": "sap-product-nl-bridge",
+  "tenant-mode": "dedicated",
+  "description": "XSUAA configuration for SAP Product Master NL Bridge",
+  "scopes": [
+    {
+      "name": "$XSAPPNAME.user",
+      "description": "Access to the NL Bridge /ask endpoint"
+    }
+  ],
+  "role-templates": [
+    {
+      "name": "NLBridgeUser",
+      "description": "Can call the NL Bridge /ask endpoint",
+      "scope-references": [
+        "$XSAPPNAME.user"
+      ]
+    }
+  ],
+  "oauth2-configuration": {
+    "token-validity": 43200,
+    "redirect-uris": []
+  }
+}

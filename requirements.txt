@@ -1,0 +1,8 @@
+flask
+requests
+python-dotenv
+cfenv
+sap-xssec
+sap-ai-sdk-gen[all]
+langchain-core
+pydantic
