@@ -344,10 +344,22 @@ class SAPDestinationClient:
     # Destination resolution
     # ------------------------------------------------------------------
 
-    def _get_destination_details(self) -> Dict[str, Any]:
-        """Retrieve destination configuration from BTP Destination service."""
+    def _get_destination_details(self, user_token: Optional[str] = None) -> Dict[str, Any]:
+        """
+        Retrieve destination configuration from BTP Destination service.
+
+        When ``user_token`` is provided it is sent as ``X-user-token`` so the
+        Destination service can perform a PrincipalPropagation token exchange
+        on behalf of the logged-in user.  Results are NOT cached when a user
+        token is present (each user gets their own token exchange).
+        """
         now = time.time()
-        if self._destination_details and (now - self._destination_cached_at) < self._destination_cache_ttl:
+        # Only use the cache for technical (non-user) calls
+        if (
+            not user_token
+            and self._destination_details
+            and (now - self._destination_cached_at) < self._destination_cache_ttl
+        ):
             return self._destination_details
 
         token = self._get_destination_service_token()
@@ -355,13 +367,19 @@ class SAPDestinationClient:
             f"{self.dest_service_url}/destination-configuration/v1"
             f"/destinations/{self.destination_name}"
         )
-        logger.debug("Fetching destination details from %s", url)
 
-        resp = requests.get(
-            url,
-            headers={"Authorization": f"Bearer {token}"},
-            timeout=15,
-        )
+        headers = {"Authorization": f"Bearer {token}"}
+        if user_token:
+            headers["X-user-token"] = user_token
+            logger.info(
+                "PP: forwarding X-user-token to Destination service "
+                "(destination: %s, token prefix: %.20s...)",
+                self.destination_name, user_token,
+            )
+        else:
+            logger.debug("Fetching destination details from %s (no user token)", url)
+
+        resp = requests.get(url, headers=headers, timeout=15)
         resp.raise_for_status()
         try:
             details = resp.json()
@@ -371,13 +389,42 @@ class SAPDestinationClient:
                 f"Destination service returned non-JSON for destination '{self.destination_name}' "
                 f"(HTTP {resp.status_code}): {raw}"
             ) from exc
-        self._destination_details = details
-        self._destination_cached_at = now
+
+        if not user_token:
+            self._destination_details = details
+            self._destination_cached_at = now
+
+        # Log PP token exchange result
+        auth_tokens = details.get("authTokens", [])
+        if auth_tokens:
+            first = auth_tokens[0]
+            if first.get("error"):
+                logger.warning(
+                    "PP: Destination service token exchange FAILED for '%s': %s",
+                    self.destination_name, first["error"],
+                )
+            else:
+                logger.info(
+                    "PP: Destination service token exchange OK for '%s' (type: %s)",
+                    self.destination_name, first.get("type", "?"),
+                )
+        elif user_token:
+            logger.warning(
+                "PP: Destination service returned no authTokens for '%s' "
+                "(auth type may not require token exchange)",
+                self.destination_name,
+            )
+
         return details
 
-    def _build_s4_session(self) -> tuple[str, requests.Session]:
+    def _build_s4_session(self, user_token: Optional[str] = None) -> tuple[str, requests.Session]:
         """
         Build a requests.Session pre-configured for S/4HANA calls.
+
+        Args:
+            user_token: Optional XSUAA JWT of the logged-in user.  Forwarded
+                        as ``X-user-token`` to the Destination service so it
+                        can perform a PP token exchange.
 
         Returns (base_url, session).
         """
@@ -385,7 +432,7 @@ class SAPDestinationClient:
         session.headers.update({"Accept": "application/json"})
 
         if self.use_destination_service:
-            details = self._get_destination_details()
+            details = self._get_destination_details(user_token=user_token)
             dest_config = details.get("destinationConfiguration", {})
 
             base_url = dest_config.get("URL", "").rstrip("/")
@@ -420,9 +467,12 @@ class SAPDestinationClient:
                 if location_id:
                     session.headers["SAP-Connectivity-SCC-Location_ID"] = location_id
 
-                logger.debug(
-                    "PrincipalPropagation: routing via %s (location: %s)",
-                    proxy_url, location_id or "default",
+                logger.info(
+                    "PP: routing S/4HANA request via CF Connectivity proxy %s "
+                    "(location: %s, user_token: %s)",
+                    proxy_url,
+                    location_id or "default",
+                    "present" if user_token else "absent",
                 )
 
             elif auth_type == "NoAuthentication":
@@ -498,7 +548,7 @@ class SAPDestinationClient:
                 "or set S4_BASE_URL / S4_USERNAME / S4_PASSWORD."
             )
 
-        base_url, session = self._build_s4_session()
+        base_url, session = self._build_s4_session(user_token=user_token)
         url = f"{base_url}{self.S4_ODATA_BASE}{odata_path}"
 
         # Always request JSON
