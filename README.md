@@ -17,7 +17,7 @@ Connector, so audit logs show the real user identity.
 User (Joule chat)
   │  "What is the base unit of product TG11?"
   ▼
-Joule Agent Builder  (Skill call)
+Joule Studio  (Skill call)
   │  POST /ask  {"question": "..."}
   │  Authorization: Bearer <user-JWT>   ← Joule sends this for Skills ✅
   ▼
@@ -44,10 +44,14 @@ Joule displays the answer to the user
 
 | | MCP server | NL Bridge (this service) |
 |---|---|---|
-| PrincipalPropagation | ❌ Joule restriction | ✅ Works (Joule passes JWT to Skills) |
-| Natural language I/O | Joule's LLM handles it | ✅ Your LLM (AI Core) handles it |
-| Control over answers | ❌ Joule formats them | ✅ You control the prompt |
-| JWT validation | Not possible | ✅ XSUAA validates incoming JWT |
+| PrincipalPropagation | ❌ Joule AI Agent restriction | ✅ Works — Joule passes user JWT to Actions |
+| NL understanding (intent / skill routing) | ✅ Joule's LLM | ✅ Joule's LLM (unchanged) |
+| Data retrieval & answer generation | Joule's LLM calls MCP tools | ✅ Dedicated AI Core LLM call |
+| Final answer formatting | ✅ Joule formats it | Configurable — Joule can format, or the service returns the final text |
+| S/4HANA query logic | Determined by Joule's LLM | Implemented in the service (tool selection + OData mapping) |
+| JWT validation of incoming requests | ❌ Not possible with MCP | ✅ XSUAA validates the incoming JWT |
+
+> **Note:** Joule still handles natural language understanding at the agent level — it classifies the user's intent and decides which Skill/Agent to invoke. The NL Bridge takes over from there: it uses its own LLM (AI Core) to translate the question into an S/4HANA OData call and generate the answer. Whether Joule or the NL Bridge formats the final response shown to the user is a configuration choice in Joule Studio.
 
 ---
 
@@ -56,10 +60,11 @@ Joule displays the answer to the user
 ```
 nl_bridge/
 ├── app.py                  # Flask app — POST /ask endpoint
-├── sap_destination.py      # BTP Destination service client (shared with mcp_server)
-├── tool_executor.py        # S/4HANA OData tool dispatcher (shared with mcp_server)
-├── tools.py                # Tool definitions (shared with mcp_server)
+├── sap_destination.py      # BTP Destination service client
+├── tool_executor.py        # S/4HANA OData tool dispatcher
+├── tools.py                # Tool definitions (62 OData tools for API_PRODUCT_SRV)
 ├── tool_schema_prompt.py   # Generates LLM system prompt from tool definitions
+├── openapi.json            # OpenAPI 3.0.3 specification — upload this when creating a Joule Action
 ├── xsuaa-config.json       # XSUAA service configuration (used with cf create-service)
 ├── manifest.yml            # CF deployment manifest
 ├── requirements.txt        # Python dependencies
@@ -129,13 +134,19 @@ AI Core credentials are resolved in this priority order:
 Get credentials from: **BTP Cockpit → AI Core instance → Service Keys → Create key → View credentials**
 
 ```bash
-cf set-env sap-product-nl-bridge AICORE_BASE_URL      "https://<ai-api-url>/v2"
-cf set-env sap-product-nl-bridge AICORE_AUTH_URL      "https://<subdomain>.authentication.<region>.hana.ondemand.com/oauth/token"
-cf set-env sap-product-nl-bridge AICORE_CLIENT_ID     "sb-..."
-cf set-env sap-product-nl-bridge AICORE_CLIENT_SECRET "..."
-cf set-env sap-product-nl-bridge AICORE_RESOURCE_GROUP "default"
+cf set-env sap-product-nl-bridge AICORE_BASE_URL \
+  'https://<ai-api-url>/v2'
+cf set-env sap-product-nl-bridge AICORE_AUTH_URL \
+  'https://<subdomain>.authentication.<region>.hana.ondemand.com/oauth/token'
+cf set-env sap-product-nl-bridge AICORE_CLIENT_ID \
+  'sb-...'
+cf set-env sap-product-nl-bridge AICORE_CLIENT_SECRET \
+  '<secret>'
+cf set-env sap-product-nl-bridge AICORE_RESOURCE_GROUP 'default'
 cf restage sap-product-nl-bridge
 ```
+
+> **Tip:** Use single quotes around values that contain special characters (`!`, `$`, `|`, `=`). Double quotes cause the shell to interpret `$` and `!`, which can silently corrupt the value.
 
 Leave `# - default_aicore` commented out in `manifest.yml`.
 
@@ -145,24 +156,36 @@ Uncomment `- default_aicore` in `manifest.yml` services list, then `cf push`.
 
 ### 3. Create the S/4HANA destination in BTP Cockpit
 
-| Field | Value |
-|---|---|
-| Name | `S4HANA_PRODUCT_SRV` |
-| Type | HTTP |
-| URL | `http://<s4hana-host>:<port>` (internal hostname via Cloud Connector) |
-| Authentication | `PrincipalPropagation` |
-| Proxy Type | `OnPremise` |
+The service works with any authentication type supported by the BTP Destination service. The destination name must match the `DESTINATION_NAME` env var in `manifest.yml` (default: `S4HANA_PRODUCT_SRV`).
 
-### 4. Configure Cloud Connector principal propagation
+| Auth type | Typical use case | Proxy Type |
+|---|---|---|
+| `PrincipalPropagation` | On-premise S/4HANA, real user identity forwarded | `OnPremise` |
+| `BasicAuthentication` | On-premise S/4HANA, technical user | `OnPremise` |
+| `OAuth2ClientCredentials` | Cloud S/4HANA, technical user | `Internet` |
+| `OAuth2SAMLBearerAssertion` | Cloud S/4HANA, user identity forwarded | `Internet` |
+
+**URL:** `http://<virtual-host>:<virtual-port>` for on-premise and Private Edition (virtual host from CC → Cloud To On-Premise mapping); `https://<tenant>.s4hana.ondemand.com` for S/4HANA Cloud public.
+
+### 4. Configure Cloud Connector principal propagation *(optional — only for PrincipalPropagation destinations)*
 
 In the Cloud Connector admin UI:
 1. **Cloud To On-Premise** → **Principal Propagation**
 2. Map the XSUAA/IAS user identity to S/4HANA users
 3. Ensure the system mapping for your S/4HANA host allows PP
 
-### 5. Create the Joule Skill destination
+### 5. Deploy
 
-First, get the XSUAA service key:
+```bash
+cf push
+cf app sap-product-nl-bridge | grep routes
+```
+
+Note the route (e.g. `sap-product-nl-bridge-xxxx.cfapps.eu10.hana.ondemand.com`) — you'll need it in the next step.
+
+### 6. Create the Joule Skill destination
+
+Get the XSUAA service key:
 ```bash
 cf create-service-key Hackathon-xsuaa nl-bridge-key
 cf service-key Hackathon-xsuaa nl-bridge-key
@@ -174,33 +197,26 @@ In BTP Cockpit → Connectivity → Destinations, create a destination for Joule
 |---|---|
 | Name | `NL-Bridge-Product` |
 | Type | HTTP |
-| URL | `https://sap-product-nl-bridge-<random>.cfapps.<region>.hana.ondemand.com` |
+| URL | `https://<route from step 5>` |
 | Authentication | `OAuth2UserTokenExchange` |
 | Client ID | `clientid` from the service key |
 | Client Secret | `clientsecret` from the service key |
 | Token Service URL | `url` from the service key + `/oauth/token` |
 
-### 6. Register as a Joule Skill
+### 7. Register as a Joule Action
 
-In Joule Agent Builder:
-- **Destination**: `NL-Bridge-Product`
-- **Path**: `/ask`
-- **Method**: POST
-- **Input schema**: `{"question": "<user question>"}`
-- **Output**: `{"answer": "<natural language answer>"}`
+In **Joule Studio** → **Actions** → **Create Action**:
 
----
+1. **Name**: `ProductMasterNLBridge` (or any descriptive name)
+2. **Destination**: `NL-Bridge-Product` (the destination created in Step 5)
+3. **API Specification**: upload `openapi.json` from this directory
+   - Joule reads the spec to understand the available endpoints, request/response schemas, and examples
+   - It will automatically discover `POST /ask` and `GET /health`
+4. Select `POST /ask` as the action endpoint
+5. Map the Joule user input to the `question` field in the request body
+6. Map the `answer` field from the response back to Joule's output
 
-## Deploy
-
-```bash
-cf push
-```
-
-After deployment, get the URL:
-```bash
-cf app sap-product-nl-bridge
-```
+> **Why `openapi.json`?** Joule Studio requires an OpenAPI specification to understand how to call the service. The spec defines the request/response format, authentication scheme, and example payloads that Joule uses to construct calls correctly.
 
 ---
 

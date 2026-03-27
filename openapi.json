@@ -1,0 +1,292 @@
+{
+  "openapi": "3.0.3",
+  "info": {
+    "title": "SAP Product Master NL Bridge",
+    "description": "Flask service that accepts natural language questions about SAP S/4HANA product master data, uses SAP AI Core (Claude) to determine which OData API to call, executes the call with PrincipalPropagation (real user identity), and returns a natural language answer.\n\nRegistered as a Joule Skill — Joule passes the logged-in user's JWT in the Authorization: Bearer header, which is forwarded to S/4HANA via the Cloud Connector so audit logs show the real user identity.\n\n## Authentication\nWhen deployed on Cloud Foundry with XSUAA bound, every request to POST /ask must carry a valid XSUAA Bearer token. The token is validated by the service and also forwarded to the BTP Destination service for PrincipalPropagation token exchange.\n\nDuring local development (no VCAP_SERVICES) JWT validation is disabled.",
+    "version": "1.0.0"
+  },
+  "servers": [
+    {
+      "url": "https://sap-product-nl-bridge-{random}.cfapps.{region}.hana.ondemand.com",
+      "description": "Cloud Foundry deployment (replace with actual URL after cf push)",
+      "variables": {
+        "random": {
+          "default": "xxxx",
+          "description": "Random route suffix assigned by CF"
+        },
+        "region": {
+          "default": "eu10",
+          "description": "BTP region (e.g. eu10, us10, ap10)"
+        }
+      }
+    },
+    {
+      "url": "http://localhost:5002",
+      "description": "Local development server"
+    }
+  ],
+  "tags": [
+    {
+      "name": "NL Bridge",
+      "description": "Natural language interface to SAP product master data"
+    },
+    {
+      "name": "Operations",
+      "description": "Health and liveness probes"
+    }
+  ],
+  "paths": {
+    "/ask": {
+      "post": {
+        "tags": ["NL Bridge"],
+        "summary": "Ask a natural language question about SAP product master data",
+        "description": "Accepts a natural language question, uses SAP AI Core (Claude) to determine which S/4HANA OData endpoint to call, executes the call with the caller's identity (PrincipalPropagation), and returns a natural language answer.\n\n**Processing steps:**\n1. LLM selects the appropriate S/4HANA tool and parameters from the question\n2. The tool is executed against S/4HANA via the BTP Destination service\n3. LLM generates a natural language answer from the returned data\n\n**Example questions:**\n- \"What is the base unit of product TG11?\"\n- \"Which plants is product TG11 assigned to?\"\n- \"List the first 5 finished goods products\"\n- \"What is the gross weight of product TG11?\"",
+        "operationId": "ask",
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AskRequest"
+              },
+              "examples": {
+                "basic": {
+                  "summary": "Simple product attribute question",
+                  "value": {
+                    "question": "What is the base unit of product TG11?"
+                  }
+                },
+                "plant": {
+                  "summary": "Plant assignment question",
+                  "value": {
+                    "question": "Which plants is product TG11 assigned to?"
+                  }
+                },
+                "list": {
+                  "summary": "List with filter",
+                  "value": {
+                    "question": "List the first 5 finished goods products"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Natural language answer. Note: S/4HANA errors (404, 401, 403) are also returned as HTTP 200 with a descriptive answer string so Joule can display them to the user.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AskResponse"
+                },
+                "examples": {
+                  "success": {
+                    "summary": "Successful answer",
+                    "value": {
+                      "answer": "The base unit of product TG11 is KG (Kilogram)."
+                    }
+                  },
+                  "not_found": {
+                    "summary": "Product not found in S/4HANA",
+                    "value": {
+                      "answer": "The requested resource was not found in S/4HANA."
+                    }
+                  },
+                  "out_of_scope": {
+                    "summary": "Question not about product master data",
+                    "value": {
+                      "answer": "I cannot answer that question with the available tools."
+                    }
+                  },
+                  "access_denied": {
+                    "summary": "User lacks S/4HANA authorization",
+                    "value": {
+                      "answer": "Access denied. The user does not have authorization for this resource in S/4HANA."
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad request — missing or empty 'question' field",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                },
+                "examples": {
+                  "missing_field": {
+                    "summary": "Missing question field",
+                    "value": {
+                      "error": "Missing 'question' field in request body"
+                    }
+                  },
+                  "empty_question": {
+                    "summary": "Empty question string",
+                    "value": {
+                      "error": "'question' must not be empty"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized — missing or invalid XSUAA Bearer token (only when JWT validation is enabled on CF)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                },
+                "examples": {
+                  "missing_token": {
+                    "summary": "No Bearer token provided",
+                    "value": {
+                      "error": "Unauthorized: Bearer token required"
+                    }
+                  },
+                  "invalid_token": {
+                    "summary": "Token validation failed",
+                    "value": {
+                      "error": "Unauthorized: Invalid token"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal server error — unexpected runtime error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                },
+                "examples": {
+                  "server_error": {
+                    "summary": "Runtime error",
+                    "value": {
+                      "answer": "Server error: <details>"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/health": {
+      "get": {
+        "tags": ["Operations"],
+        "summary": "Liveness probe",
+        "description": "Returns the service status, name, version, and active LLM model. Used by Cloud Foundry health checks and monitoring tools.",
+        "operationId": "health",
+        "security": [],
+        "responses": {
+          "200": {
+            "description": "Service is healthy",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HealthResponse"
+                },
+                "examples": {
+                  "healthy": {
+                    "summary": "Healthy response",
+                    "value": {
+                      "status": "ok",
+                      "service": "sap-product-nl-bridge",
+                      "version": "1.0.0",
+                      "model": "anthropic--claude-4.5-sonnet"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "components": {
+    "securitySchemes": {
+      "BearerAuth": {
+        "type": "http",
+        "scheme": "bearer",
+        "bearerFormat": "JWT",
+        "description": "XSUAA JWT token. When called by Joule as a Skill, Joule automatically injects the logged-in user's token. For direct API calls, obtain a token from the XSUAA token endpoint using OAuth2 client credentials or user token flow."
+      }
+    },
+    "schemas": {
+      "AskRequest": {
+        "type": "object",
+        "required": ["question"],
+        "properties": {
+          "question": {
+            "type": "string",
+            "minLength": 1,
+            "description": "Natural language question about SAP product master data",
+            "example": "What is the base unit of product TG11?"
+          }
+        }
+      },
+      "AskResponse": {
+        "type": "object",
+        "required": ["answer"],
+        "properties": {
+          "answer": {
+            "type": "string",
+            "description": "Natural language answer generated by the LLM from S/4HANA data. Also used to convey S/4HANA errors (not found, access denied) in human-readable form.",
+            "example": "The base unit of product TG11 is KG (Kilogram)."
+          }
+        }
+      },
+      "ErrorResponse": {
+        "type": "object",
+        "required": ["error"],
+        "properties": {
+          "error": {
+            "type": "string",
+            "description": "Human-readable error message",
+            "example": "Missing 'question' field in request body"
+          }
+        }
+      },
+      "HealthResponse": {
+        "type": "object",
+        "required": ["status", "service", "version", "model"],
+        "properties": {
+          "status": {
+            "type": "string",
+            "enum": ["ok"],
+            "description": "Service status",
+            "example": "ok"
+          },
+          "service": {
+            "type": "string",
+            "description": "Service name",
+            "example": "sap-product-nl-bridge"
+          },
+          "version": {
+            "type": "string",
+            "description": "Service version",
+            "example": "1.0.0"
+          },
+          "model": {
+            "type": "string",
+            "description": "Active LLM model name",
+            "example": "anthropic--claude-4.5-sonnet"
+          }
+        }
+      }
+    }
+  }
+}

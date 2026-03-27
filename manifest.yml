@@ -9,7 +9,7 @@
 applications:
   - name: sap-product-nl-bridge
     memory: 512M
-    disk_quota: 1G
+    disk_quota: 2G
     instances: 1
     random-route: true
     buildpacks:
@@ -23,19 +23,12 @@ applications:
       - Hackathon-destination      # BTP Destination service (for S/4HANA destination)
       - Hackathon-connectivity     # CF Connectivity service (for on-premise proxy)
       - Hackathon-xsuaa            # XSUAA service (for JWT validation of incoming Joule requests)
-      # AI Core service binding — ONLY needed if AI Core is in the SAME BTP subaccount.
-      # If AI Core is in a different subaccount, remove this line and use cf set-env instead:
-      #   cf set-env sap-product-nl-bridge AICORE_BASE_URL     "https://..."
-      #   cf set-env sap-product-nl-bridge AICORE_AUTH_URL     "https://...authentication.../oauth/token"
-      #   cf set-env sap-product-nl-bridge AICORE_CLIENT_ID    "sb-..."
-      #   cf set-env sap-product-nl-bridge AICORE_CLIENT_SECRET "..."
-      #   cf set-env sap-product-nl-bridge AICORE_RESOURCE_GROUP "default"
-      #   cf restage sap-product-nl-bridge
-      # - default_aicore
+      # AI Core — bind ONLY if AI Core is in the SAME BTP subaccount.
+      # Otherwise use cf set-env AICORE_BASE_URL / AICORE_AUTH_URL / AICORE_CLIENT_ID / AICORE_CLIENT_SECRET
+      - default_aicore
 
     env:
-      # Name of the BTP destination pointing to S/4HANA
-      # Authentication: PrincipalPropagation, ProxyType: OnPremise
+      # Name of the BTP destination pointing to S/4HANA (any auth type supported)
       DESTINATION_NAME: S4HANA_PRODUCT_SRV
 
       # SAP AI Core — model configuration
