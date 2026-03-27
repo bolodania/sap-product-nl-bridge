@@ -1,14 +1,14 @@
 """
 SAP Product Master NL Bridge
 =============================
-Flask service that accepts natural language questions about SAP product master
-data, uses SAP AI Core (Claude) to determine which S/4HANA API to call,
-executes the call with PrincipalPropagation (user identity forwarding), and
-returns a natural language answer.
+Flask service that accepts natural language questions about SAP S/4HANA
+product master data, uses SAP AI Core (Claude) to determine which OData API
+to call, executes the call via the BTP Destination service, and returns a
+natural language answer.
 
-Registered as a Joule Skill — Joule passes the user's JWT in
-Authorization: Bearer, enabling PrincipalPropagation to S/4HANA via the
-Cloud Connector.
+Registered as a Joule Skill — Joule passes the logged-in user's JWT in
+Authorization: Bearer. Supports any destination auth type (BasicAuthentication,
+OAuth2, PrincipalPropagation).
 
 Endpoints:
   POST /ask     Natural language question → natural language answer

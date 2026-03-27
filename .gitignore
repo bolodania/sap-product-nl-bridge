@@ -1,5 +1,21 @@
+# Local environment
 .env
+env_config.json
+
+# Python
 .venv
 venv
-__pycache__
-env_config.json
+__pycache__/
+*.pyc
+*.pyo
+*.pyd
+*.egg-info/
+dist/
+build/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# IDE
+.vscode/settings.json
+.idea/

@@ -2,6 +2,9 @@
 # ============================================================
 # SAP Product Master NL Bridge - Cloud Foundry Manifest
 # ============================================================
+# Before deploying, rename the service instances below to match
+# the names you used when running cf create-service.
+#
 # Deploy:
 #   cf login -a https://api.cf.<region>.hana.ondemand.com
 #   cf push
@@ -20,12 +23,11 @@ applications:
     health-check-http-endpoint: /health
 
     services:
-      - Hackathon-destination      # BTP Destination service (for S/4HANA destination)
-      - Hackathon-connectivity     # CF Connectivity service (for on-premise proxy)
-      - Hackathon-xsuaa            # XSUAA service (for JWT validation of incoming Joule requests)
-      # AI Core — bind ONLY if AI Core is in the SAME BTP subaccount.
-      # Otherwise use cf set-env AICORE_BASE_URL / AICORE_AUTH_URL / AICORE_CLIENT_ID / AICORE_CLIENT_SECRET
-      - default_aicore
+      - Hackathon-destination      # rename to your destination service instance name
+      - Hackathon-connectivity     # rename to your connectivity service instance name
+      - Hackathon-xsuaa            # rename to your XSUAA service instance name
+      - default_aicore             # rename to your AI Core service instance name
+                                   # comment out if using flat AICORE_* env vars instead
 
     env:
       # Name of the BTP destination pointing to S/4HANA (any auth type supported)
@@ -33,14 +35,14 @@ applications:
 
       # SAP AI Core — model configuration
       # Credentials are resolved in this order:
-      #   1. Flat env vars AICORE_BASE_URL / AICORE_AUTH_URL / AICORE_CLIENT_ID / AICORE_CLIENT_SECRET
-      #   2. VCAP_SERVICES binding (AI_CORE_INSTANCE_NAME below)
+      #   1. VCAP_SERVICES binding (AI_CORE_INSTANCE_NAME below) — default
+      #   2. Flat env vars AICORE_BASE_URL / AICORE_AUTH_URL / AICORE_CLIENT_ID / AICORE_CLIENT_SECRET
       #   3. env_config.json (local dev only)
-      AI_CORE_INSTANCE_NAME: default_aicore      # used only if service is bound above
+      AI_CORE_INSTANCE_NAME: default_aicore      # must match the service name bound above
       AI_CORE_RESOURCE_GROUP: default
       CHAT_MODEL_NAME: anthropic--claude-4.5-sonnet
       MAX_TOKENS: "1024"
       TEMPERATURE: "0.1"
 
       # XSUAA service instance name (must match the service bound above)
-      XSUAA_SERVICE_NAME: Hackathon-xsuaa
+      XSUAA_SERVICE_NAME: Hackathon-xsuaa        # rename to match your XSUAA service instance name

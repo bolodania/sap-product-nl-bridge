@@ -199,13 +199,19 @@ cf create-service connectivity lite Hackathon-connectivity
 cf create-service xsuaa application Hackathon-xsuaa -c xsuaa-config.json
 ```
 
-> **AI Core** — see [Section 2](#2-ai-core-credentials) below. No `cf create-service` needed if using flat env vars.
+> **AI Core** — the `default_aicore` service instance must exist before `cf push`. See [Section 2](#2-ai-core-credentials) if using flat env vars instead.
 
 ### 2. AI Core credentials
 
 AI Core credentials are resolved in this priority order:
 
-#### Option A — Flat env vars (recommended when AI Core is in a different subaccount)
+#### Option A — CF service binding *(default — AI Core in the same subaccount)*
+
+`manifest.yml` already includes `- default_aicore` in the services list. Create the service instance if it doesn't exist yet, then `cf push`.
+
+#### Option B — Flat env vars (AI Core in a different subaccount)
+
+Comment out `- default_aicore` in `manifest.yml`, then set the credentials via env vars:
 
 Get credentials from: **BTP Cockpit → AI Core instance → Service Keys → Create key → View credentials**
 
@@ -223,12 +229,6 @@ cf restage sap-product-nl-bridge
 ```
 
 > **Tip:** Use single quotes around values that contain special characters (`!`, `$`, `|`, `=`). Double quotes cause the shell to interpret `$` and `!`, which can silently corrupt the value.
-
-Leave `# - default_aicore` commented out in `manifest.yml`.
-
-#### Option B — CF service binding (when AI Core is in the same subaccount)
-
-Uncomment `- default_aicore` in `manifest.yml` services list, then `cf push`.
 
 ### 3. Create the S/4HANA destination in BTP Cockpit
 
@@ -284,7 +284,7 @@ In BTP Cockpit → Connectivity → Destinations, create a destination for Joule
 In **Joule Studio** → **Actions** → **Create Action**:
 
 1. **Name**: `ProductMasterNLBridge` (or any descriptive name)
-2. **Destination**: `NL-Bridge-Product` (the destination created in Step 7)
+2. **Destination**: `NL-Bridge-Product` (the destination created in Step 6)
 3. **API Specification**: upload `openapi.json` from this directory
    - Joule reads the spec to understand the available endpoints, request/response schemas, and examples
    - It will automatically discover `POST /ask` and `GET /health`
