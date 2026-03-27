@@ -155,9 +155,13 @@ if not local_testing:
 else:
     logger.info("Local testing mode — JWT validation DISABLED")
 
-
 def require_auth(f):
-    """Decorator: validate XSUAA JWT when running on CF."""
+    """
+    Decorator: validate XSUAA JWT signature and issuer when running on CF.
+
+    Access control (who can use the Joule Skill) is managed via Joule Studio
+    Environments / User Groups in IAS — no app-level scope check is needed here.
+    """
     @functools.wraps(f)
     def decorated(*args, **kwargs):
         if not local_testing and uaa_service:
@@ -168,6 +172,7 @@ def require_auth(f):
             try:
                 from sap import xssec
                 xssec.create_security_context(token, uaa_service)
+                logger.debug("JWT validated successfully")
             except Exception as exc:
                 logger.warning("JWT validation failed: %s", exc)
                 return jsonify({"error": f"Unauthorized: {exc}"}), 401

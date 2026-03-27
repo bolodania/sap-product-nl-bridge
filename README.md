@@ -1,13 +1,14 @@
 # SAP Product Master NL Bridge
 
 A Flask service that accepts **natural language questions** about SAP S/4HANA
-product master data, uses **SAP AI Core (Claude)** to determine which API to
-call, executes the call with **PrincipalPropagation** (real user identity), and
-returns a **natural language answer**.
+product master data, uses **SAP AI Core (Claude)** to determine which OData API
+to call, executes the call via the **BTP Destination service**, and returns a
+**natural language answer**.
 
 Registered as a **Joule Skill** — Joule passes the logged-in user's JWT in the
-`Authorization: Bearer` header, which is forwarded to S/4HANA via the Cloud
-Connector, so audit logs show the real user identity.
+`Authorization: Bearer` header. The service supports any destination authentication
+type (BasicAuthentication, OAuth2, PrincipalPropagation), making it usable with
+both on-premise and cloud S/4HANA systems.
 
 ---
 
@@ -19,23 +20,44 @@ User (Joule chat)
   ▼
 Joule Studio  (Skill call)
   │  POST /ask  {"question": "..."}
-  │  Authorization: Bearer <user-JWT>   ← Joule sends this for Skills ✅
+  │  Authorization: Bearer <user-JWT>
   ▼
 NL Bridge  (this service, CF app)
   │
   ├─ Step 1: Call AI Core (Claude) with tool schema + question
   │          → LLM returns: {"tool": "get_product", "args": {"product": "TG11"}}
   │
-  ├─ Step 2: Execute tool against S/4HANA
-  │          → sap_destination.py forwards user JWT as X-user-token
-  │          → Destination service performs token exchange
-  │          → Proxy-Authorization sent to CF Connectivity proxy
-  │          → Cloud Connector → S/4HANA (real user identity ✅)
+  ├─ Step 2: Execute tool against S/4HANA via BTP Destination service
+  │          → Destination handles auth (BasicAuth / OAuth2 / PrincipalPropagation)
+  │          → For PP: user JWT forwarded as X-user-token for token exchange,
+  │            request routed via CF Connectivity proxy → Cloud Connector → S/4HANA
   │
   └─ Step 3: Call AI Core (Claude) with S/4HANA data + question
              → LLM returns: "The base unit of TG11 is KG (Kilogram)."
   ▼
 Joule displays the answer to the user
+```
+
+## How the LLM selects tools
+
+The 62 tools defined in `tools.py` cover **read-only** OData GET endpoints of
+`API_PRODUCT_SRV` — product headers, descriptions, plant data, units of measure,
+sales data, purchasing data, etc. Write operations (POST/PATCH) are not supported.
+
+At startup, `tool_schema_prompt.py` generates a system prompt from these tool
+definitions. The prompt describes each tool's name, purpose, and parameters.
+The LLM (Claude) reads this prompt and returns a JSON object:
+
+```json
+{"tool": "get_product", "args": {"product": "TG11", "select": "Product,BaseUnit,ProductType"}}
+```
+
+The NL Bridge executes this tool call against S/4HANA, then asks the LLM to
+generate a natural language answer from the returned data.
+
+If the question cannot be answered with the available tools, the LLM returns:
+```json
+{"tool": null, "reason": "This question is not about product master data."}
 ```
 
 ---
@@ -103,6 +125,60 @@ Content-Type: application/json
   "version": "1.0.0",
   "model": "anthropic--claude-4.5-sonnet"
 }
+```
+
+---
+
+## Local Development
+
+### 1. Copy env template
+
+```bash
+cp .env.example .env
+# Edit .env: fill in AICORE_* vars and S4_BASE_URL / S4_USERNAME / S4_PASSWORD
+```
+
+### 2. AI Core credentials (local)
+
+Either set the `AICORE_*` vars in `.env`, or create `env_config.json` (not committed to git):
+
+```json
+{
+  "AICORE_BASE_URL": "https://<ai-core-api-url>/v2",
+  "AICORE_AUTH_URL": "https://<subdomain>.authentication.<region>.hana.ondemand.com/oauth/token",
+  "AICORE_CLIENT_ID": "...",
+  "AICORE_CLIENT_SECRET": "...",
+  "AICORE_RESOURCE_GROUP": "default"
+}
+```
+
+### 3. Run
+
+```bash
+pip install -r requirements.txt
+python app.py
+```
+
+### 4. Test
+
+```bash
+# Health check
+curl http://localhost:5002/health
+
+# Ask a question (no auth needed locally)
+curl -s -X POST http://localhost:5002/ask \
+  -H "Content-Type: application/json" \
+  -d '{"question": "What is the base unit of product TG11?"}' | jq .
+
+# Ask about plant data
+curl -s -X POST http://localhost:5002/ask \
+  -H "Content-Type: application/json" \
+  -d '{"question": "Which plants is product TG11 assigned to?"}' | jq .
+
+# Ask with filter
+curl -s -X POST http://localhost:5002/ask \
+  -H "Content-Type: application/json" \
+  -d '{"question": "List the first 5 finished goods products"}' | jq .
 ```
 
 ---
@@ -208,7 +284,7 @@ In BTP Cockpit → Connectivity → Destinations, create a destination for Joule
 In **Joule Studio** → **Actions** → **Create Action**:
 
 1. **Name**: `ProductMasterNLBridge` (or any descriptive name)
-2. **Destination**: `NL-Bridge-Product` (the destination created in Step 5)
+2. **Destination**: `NL-Bridge-Product` (the destination created in Step 7)
 3. **API Specification**: upload `openapi.json` from this directory
    - Joule reads the spec to understand the available endpoints, request/response schemas, and examples
    - It will automatically discover `POST /ask` and `GET /health`
@@ -218,89 +294,24 @@ In **Joule Studio** → **Actions** → **Create Action**:
 
 > **Why `openapi.json`?** Joule Studio requires an OpenAPI specification to understand how to call the service. The spec defines the request/response format, authentication scheme, and example payloads that Joule uses to construct calls correctly.
 
----
+### 8. Configure a Joule Skill
 
-## Local Development
+Configure a simple Joule Skill that would accept a text `question` input and produce a text `response`.
 
-### 1. Copy env template
+![Joule Skill config](img/joule_skill.png)
 
-```bash
-cp .env.example .env
-# Edit .env: fill in AICORE_* vars and S4_BASE_URL / S4_USERNAME / S4_PASSWORD
-```
+Publish and deploy the skill to your environment as normally.
 
-### 2. AI Core credentials (local)
+### 9. Control access via Joule Studio Environments
 
-Either set the `AICORE_*` vars in `.env`, or create `env_config.json` (not committed to git):
+Access to the Joule Skill is managed in **SAP Build / Joule Studio**.
 
-```json
-{
-  "AICORE_BASE_URL": "https://<ai-core-api-url>/v2",
-  "AICORE_AUTH_URL": "https://<subdomain>.authentication.<region>.hana.ondemand.com/oauth/token",
-  "AICORE_CLIENT_ID": "...",
-  "AICORE_CLIENT_SECRET": "...",
-  "AICORE_RESOURCE_GROUP": "default"
-}
-```
+The NL Bridge validates that the incoming JWT is a genuine token from your XSUAA instance (correct issuer, valid signature, not expired). Who can actually invoke the Skill is controlled by the Joule Studio Environment:
 
-### 3. Run
+1. In **SAP Build** → open the shared environment of your Joule Skill → **Share**
+2. Set **Type** to `User Group` and enter the IAS user group name
+3. Set authorization to `Execute`
 
-```bash
-pip install -r requirements.txt
-python app.py
-```
-
-### 4. Test
-
-```bash
-# Health check
-curl http://localhost:5002/health
-
-# Ask a question (no auth needed locally)
-curl -s -X POST http://localhost:5002/ask \
-  -H "Content-Type: application/json" \
-  -d '{"question": "What is the base unit of product TG11?"}' | jq .
-
-# Ask about plant data
-curl -s -X POST http://localhost:5002/ask \
-  -H "Content-Type: application/json" \
-  -d '{"question": "Which plants is product TG11 assigned to?"}' | jq .
-
-# Ask with filter
-curl -s -X POST http://localhost:5002/ask \
-  -H "Content-Type: application/json" \
-  -d '{"question": "List the first 5 finished goods products"}' | jq .
-```
-
----
-
-## How the LLM selects tools
-
-At startup, `tool_schema_prompt.py` generates a system prompt from the 62 tool
-definitions in `tools.py`. The prompt describes each tool's name, purpose, and
-parameters. The LLM (Claude) reads this prompt and returns a JSON object:
-
-```json
-{"tool": "get_product", "args": {"product": "TG11", "select": "Product,BaseUnit,ProductType"}}
-```
-
-The NL Bridge executes this tool call against S/4HANA, then asks the LLM to
-generate a natural language answer from the returned data.
-
-If the question cannot be answered with the available tools, the LLM returns:
-```json
-{"tool": null, "reason": "This question is not about product master data."}
-```
-
----
-
-## XSUAA Configuration (`xsuaa-config.json`)
-
-The `xsuaa-config.json` file defines the XSUAA application security descriptor:
-
-- **`xsappname`**: `sap-product-nl-bridge` — unique identifier for this app's XSUAA instance
-- **Scope**: `sap-product-nl-bridge.user` — must be granted to users/groups allowed to call `/ask`
-- **Role template**: `NLBridgeUser` — assign in BTP Cockpit → Security → Role Collections
-
-After creating the XSUAA service and deploying the app, assign the `NLBridgeUser` role
-collection to the users or groups that should have access via Joule.
+To create the IAS user group:
+1. **Cloud Identity Services (IAS)** → **User Management** → **Groups** → **Create**
+2. Add the users who should have access to the Skill.
